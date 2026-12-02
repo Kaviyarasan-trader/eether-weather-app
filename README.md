@@ -123,7 +123,7 @@ Declared Python dependencies (`requirements.txt`): `django`,
 │   ├── css/app.css            # Full design system (themes, components, atmosphere)
 │   ├── js/app.js              # SPA logic, rendering, theme, locations, radar
 │   ├── js/charts.js           # Canvas chart helpers
-│   └── img/og-weather-preview.png  # LinkedIn/Open Graph preview image
+│   └── img/og-weather-preview.jpg  # LinkedIn/Open Graph preview image
 └── staticfiles/               # collectstatic output (gitignored)
 ```
 
@@ -221,7 +221,7 @@ Then reload the web app from the **Web** tab (or `touch /var/www/<user>_<domain>
 
 - `build.sh` performs `pip install`, `collectstatic`, and `migrate` in one step.
 - WhiteNoise serves compressed static assets with `WHITENOISE_MAX_AGE = 3600`.
-- A dedicated `static/img/og-weather-preview.png` (1200×630) powers the
+- A dedicated `static/img/og-weather-preview.jpg` (1200×630) powers the
   LinkedIn/Open Graph preview; Open Graph and Twitter Card meta tags are in
   `templates/index.html`.
 
