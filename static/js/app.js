@@ -39,6 +39,10 @@
     searchHistoryPrefix: 'aether:guest:search_history:'
   };
   let cachedGuestId = null;
+  // Session-only manual theme override. Every fresh page load starts with no
+  // override so the theme is always re-derived from the current local time;
+  // a manual Light/Dark pick lasts until the next refresh, never longer.
+  let themeOverride = null;
   let locating = false;
   let weatherRequestId = 0;
   let weatherAbort = null;
@@ -55,7 +59,7 @@
   const inflightGets = new Map();
   const DEFAULT_CLIENT_SETTINGS = {
     temperature_unit: 'C', distance_unit: 'km', hour_format: '24',
-    theme: 'light', language: 'en', refresh_minutes: 10,
+    theme: 'auto', language: 'en', refresh_minutes: 10,
     notifications: { rain: true, alerts: true, air: false }
   };
 
@@ -98,13 +102,60 @@
   function searchHistoryKey() { return STORAGE.searchHistoryPrefix + getGuestId(); }
 
   function readTheme() {
-    let saved = null;
-    try { saved = localStorage.getItem(themeKey()); } catch (e) { saved = null; }
-    return saved === 'dark' ? 'dark' : 'light';
+    return themeOverride || 'auto';
   }
 
   function writeTheme(theme) {
-    try { localStorage.setItem(themeKey(), theme === 'dark' ? 'dark' : 'light'); } catch (e) { /* storage may be blocked */ }
+    themeOverride = theme === 'dark' || theme === 'light' ? theme : null;
+    try { localStorage.setItem(themeKey(), themeOverride || 'auto'); } catch (e) { /* storage may be blocked */ }
+  }
+
+  // 'auto' follows the visitor's local time in their approximate timezone.
+  // The timezone is detected once per page load via IP geolocation and falls
+  // back to the browser's Intl timezone when detection is unavailable.
+  let detectedTz = null;
+  let tzDetection = null;
+
+  function browserTimeZone() {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (e) { return 'UTC'; }
+  }
+
+  function hourInTimeZone(tz) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: '2-digit', hour12: false })
+        .formatToParts(new Date());
+      const h = Number((parts.find(p => p.type === 'hour') || {}).value);
+      return isFinite(h) ? h % 24 : new Date().getHours();
+    } catch (e) {
+      return new Date().getHours();
+    }
+  }
+
+  function detectTimeZone() {
+    if (detectedTz) return Promise.resolve(detectedTz);
+    if (!tzDetection) {
+      tzDetection = (async () => {
+        try {
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = ctrl ? setTimeout(() => ctrl.abort(), 4000) : null;
+          const res = await fetch('https://ipapi.co/json/', ctrl ? { signal: ctrl.signal } : {});
+          if (timer) clearTimeout(timer);
+          const data = await res.json();
+          if (data && typeof data.timezone === 'string' && data.timezone) detectedTz = data.timezone;
+        } catch (e) { /* IP detection failed — fall back to the browser timezone */ }
+        if (!detectedTz) detectedTz = browserTimeZone();
+        return detectedTz;
+      })();
+    }
+    return tzDetection;
+  }
+
+  function autoThemeMode() {
+    const h = hourInTimeZone(detectedTz || browserTimeZone());
+    return (h >= 6 && h < 18) ? 'light' : 'dark';
+  }
+  function resolveTheme(pref) {
+    return pref === 'auto' ? autoThemeMode() : (pref === 'dark' ? 'dark' : 'light');
   }
 
   function validCity(v) {
@@ -518,17 +569,136 @@
     return '<svg class="wicon" width="' + size + '" height="' + size + '" viewBox="0 0 100 118" aria-hidden="true">' + inner + '</svg>';
   }
 
-  function setAtmosphere(condition) {
+  function setAtmosphere(condition, rainPop) {
     document.body.setAttribute('data-condition', condition || 'clear');
+    rain.setActive(['rain', 'drizzle', 'thunder'].includes(condition), rainPop);
     if (condition === 'thunder') {
       const el = $('#lightning');
       if (el) { el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); }
     }
   }
 
+  /* ---------------- rain particles ----------------
+     Canvas-based streaks with varied length, speed, thickness and drift.
+     Runs only while the atmosphere condition calls for precipitation and
+     reads the active theme each frame so light/dark switches stay seamless. */
+  const rain = (() => {
+    const MAX_DROPS = 170;
+    let canvas = null, ctx = null, drops = [];
+    let raf = 0, running = false, level = 0, W = 0, H = 0, dpr = 1, last = 0;
+
+    // Maps the forecast rain probability (0-100%) to a 0-1 intensity.
+    function intensityFor(pop) {
+      pop = Number(pop) || 0;
+      if (pop <= 10) return 0;
+      if (pop <= 20) return 0.12;                    // very light, occasional
+      if (pop <= 40) return 0.12 + (pop - 20) / 20 * 0.20;  // light
+      if (pop <= 60) return 0.32 + (pop - 40) / 20 * 0.26;  // moderate
+      if (pop <= 80) return 0.58 + (pop - 60) / 20 * 0.26;  // heavy
+      return Math.min(1, 0.84 + (pop - 80) / 20 * 0.16);    // very heavy
+    }
+
+    function themeColors() {
+      const light = document.documentElement.getAttribute('data-theme') === 'light';
+      return { rgb: light ? '96,134,198' : '165,198,255', boost: light ? 1.8 : 1, wBoost: light ? 1.4 : 1 };
+    }
+    function makeDrop(anywhere) {
+      const vy = 620 + Math.random() * 520;              // px/s fall speed
+      const slant = 0.10 + Math.random() * 0.14;         // ~6-14 deg lean
+      const vx = vy * slant * (Math.random() < 0.85 ? 1 : -0.6) + (Math.random() - 0.5) * 36;
+      const len = 9 + Math.random() * 20;
+      return {
+        x: Math.random() * (W + 80) - 40,
+        y: anywhere ? Math.random() * (H + 200) - 100 : -len - Math.random() * 80,
+        len, vy, vx,
+        width: 0.5 + Math.random() * 1.1,
+        alpha: 0.10 + Math.random() * 0.26
+      };
+    }
+    function seed() {
+      const count = Math.max(60, Math.min(MAX_DROPS, Math.round((W * H) / 11000)));
+      drops = Array.from({ length: count }, () => makeDrop(true));
+    }
+    function resize() {
+      if (!canvas) return;
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      W = canvas.clientWidth || window.innerWidth;
+      H = canvas.clientHeight || window.innerHeight;
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      seed();
+    }
+    function ensure() {
+      if (canvas) return true;
+      const host = $('.precip-rain');
+      if (!host) return false;
+      canvas = document.createElement('canvas');
+      canvas.setAttribute('aria-hidden', 'true');
+      host.appendChild(canvas);
+      ctx = canvas.getContext('2d');
+      resize();
+      window.addEventListener('resize', resize);
+      return true;
+    }
+    function frame(t) {
+      if (!running) return;
+      const dt = Math.min((t - last) / 1000 || 0, 0.05);
+      last = t;
+      ctx.clearRect(0, 0, W, H);
+      const { rgb, boost, wBoost } = themeColors();
+      // Intensity scales how many drops are drawn and how fast they fall.
+      const visible = Math.max(1, Math.ceil(drops.length * (0.15 + 0.85 * level)));
+      const speedMul = 0.7 + 0.55 * level;
+      const alphaMul = 0.75 + 0.25 * level;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < drops.length; i++) {
+        const p = drops[i];
+        const vy = p.vy * speedMul, vx = p.vx * speedMul;
+        p.y += vy * dt;
+        p.x += vx * dt;
+        if (p.y - p.len > H || p.x < -60 || p.x > W + 60) {
+          Object.assign(p, makeDrop(false));
+          continue;
+        }
+        if (i >= visible) continue;
+        const tailX = p.x - (vx / vy) * p.len;
+        const tailY = p.y - p.len;
+        ctx.strokeStyle = 'rgba(' + rgb + ',' + Math.min(p.alpha * boost * alphaMul, 0.6).toFixed(3) + ')';
+        ctx.lineWidth = p.width * wBoost;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(tailX, tailY);
+        ctx.stroke();
+      }
+      raf = requestAnimationFrame(frame);
+    }
+    function setActive(on, pop) {
+      const nextLevel = on ? intensityFor(pop) : 0;
+      const wantRun = nextLevel > 0;
+      if (wantRun === running && nextLevel === level) return;
+      level = nextLevel;
+      if (wantRun) {
+        if (!ensure()) { running = false; level = 0; return; }
+        if (!running) {
+          running = true;
+          last = performance.now();
+          raf = requestAnimationFrame(frame);
+        }
+      } else {
+        running = false;
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+        if (ctx) ctx.clearRect(0, 0, W, H);
+      }
+    }
+    return { setActive };
+  })();
+
   /* ---------------- shared shell ---------------- */
   function applyTheme(theme) {
-    const mode = theme === 'dark' ? 'dark' : 'light';
+    const pref = theme === 'dark' || theme === 'light' ? theme : 'auto';
+    const mode = resolveTheme(pref);
     document.documentElement.setAttribute('data-theme', mode);
     const btn = $('#themeBtn');
     if (btn) {
@@ -543,8 +713,18 @@
     const meta = $('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', mode === 'light' ? '#eaf1fb' : '#070c17');
     $$('[data-setting="theme"] button').forEach(b => {
-      b.classList.toggle('active', b.getAttribute('data-value') === mode);
+      b.classList.toggle('active', b.getAttribute('data-value') === pref);
     });
+    // If 'auto' was resolved before IP timezone detection finished, correct the
+    // theme as soon as the detected timezone is known. Manual light/dark prefs
+    // never reach this path.
+    if (pref === 'auto') {
+      detectTimeZone().then(() => {
+        if (readTheme() !== 'auto') return;
+        const resolved = autoThemeMode();
+        if (document.documentElement.getAttribute('data-theme') !== resolved) applyTheme('auto');
+      });
+    }
   }
 
   const I18N = {
@@ -661,7 +841,8 @@
       if (requestId !== weatherRequestId) return;
       if (!res.ok) throw new Error(res.error || 'Weather data is unavailable.');
       S.data = res;
-      setAtmosphere(conditionKey(res.current.weather.id, isNightAt(res.current.dt)));
+      const rainPop = Math.max(0, ...(res.hourly || []).map(h => h.pop == null ? 0 : h.pop));
+      setAtmosphere(conditionKey(res.current.weather.id, isNightAt(res.current.dt)), rainPop);
       updateTopbar();
       renderSideLocations();
       renderPage();
@@ -1356,7 +1537,7 @@
             [['en', 'English'], ['es', 'Español'], ['fr', 'Français'], ['de', 'Deutsch']].map(o => '<option value="' + o[0] + '" ' + (s.language === o[0] ? 'selected' : '') + '>' + o[1] + '</option>').join('') + '</select></div>' +
         '</div>' +
         '<div class="card settings-card"><h2><i class="fa-solid fa-palette"></i> Appearance</h2><p class="hint">Choose how Aether Weather looks.</p>' +
-          '<div class="setting-row"><div class="setting-info"><div class="label">Theme</div><div class="desc">Light daylight or dark atmospheric · saved on this browser</div></div>' + segment('theme', [['light', 'Light'], ['dark', 'Dark']], s.theme) + '</div>' +
+          '<div class="setting-row"><div class="setting-info"><div class="label">Theme</div><div class="desc">Auto follows your local time (light 6 AM–6 PM) · saved on this browser</div></div>' + segment('theme', [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], s.theme) + '</div>' +
           '<div class="setting-row"><div class="setting-info"><div class="label">Refresh interval</div><div class="desc">How often live data is reloaded</div></div><select class="form-select" data-setting="refresh_minutes">' +
             [[5, 'Every 5 minutes'], [10, 'Every 10 minutes'], [30, 'Every 30 minutes'], [0, 'Manual only']].map(o => '<option value="' + o[0] + '" ' + (Number(s.refresh_minutes) === o[0] ? 'selected' : '') + '>' + o[1] + '</option>').join('') + '</select></div>' +
         '</div>' +
@@ -1815,7 +1996,9 @@
     document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
     $('#locationTrigger').addEventListener('click', openModal);
     $('#themeBtn').addEventListener('click', () => {
-      const current = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+      // The top-bar button always picks an explicit mode, overriding 'auto'
+      // until the visitor chooses Auto again in Settings.
+      const current = resolveTheme(readTheme());
       saveSettings({ theme: current === 'light' ? 'dark' : 'light' });
     });
     $('#refreshBtn').addEventListener('click', async () => {
@@ -1842,6 +2025,14 @@
     // background so a slow settings request never blocks the empty state.
     S.settings = Object.assign({}, DEFAULT_CLIENT_SETTINGS);
     applyTheme(readTheme());
+    // In 'auto' mode, re-resolve the theme as local time crosses 06:00/18:00
+    // so the switch happens without a page refresh.
+    setInterval(() => {
+      if (readTheme() === 'auto') {
+        const mode = autoThemeMode();
+        if (document.documentElement.getAttribute('data-theme') !== mode) applyTheme('auto');
+      }
+    }, 30000);
     loadLocations();
     loadSearchHistory();
 

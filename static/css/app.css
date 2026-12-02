@@ -106,11 +106,7 @@ html[data-theme="light"] .sky-gradient {
    for the condition that is actually visible. */
 .precip { position: absolute; inset: -20%; opacity: 0; overflow: hidden; transition: opacity 1s var(--ease); }
 .precip::before { content: ''; position: absolute; inset: -20%; will-change: transform; }
-.precip-rain::before {
-  background-image: repeating-linear-gradient(107deg, transparent 0 26px, rgba(160, 200, 255, .28) 26px 27px, transparent 27px 54px);
-  background-size: 54px 220px;
-}
-@keyframes rain-fall { from { transform: translate3d(0,0,0); } to { transform: translate3d(-54px,220px,0); } }
+.precip-rain canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
 .precip-snow::before {
   background-image:
     radial-gradient(2px 2px at 10% 20%, #fff, transparent), radial-gradient(2px 2px at 30% 60%, #fff, transparent),
@@ -128,13 +124,12 @@ body[data-condition="partly-night"] .stars { opacity: 1; animation: twinkle 6s e
 body[data-condition="rain"] .precip-rain,
 body[data-condition="drizzle"] .precip-rain,
 body[data-condition="thunder"] .precip-rain { opacity: .75; }
-body[data-condition="rain"] .precip-rain::before,
-body[data-condition="drizzle"] .precip-rain::before,
-body[data-condition="thunder"] .precip-rain::before { animation: rain-fall 1.1s linear infinite; }
 body[data-condition="snow"] .precip-snow { opacity: .85; }
 body[data-condition="snow"] .precip-snow::before { animation: snow-fall 14s linear infinite; }
 body[data-condition="thunder"] .sky-gradient { filter: brightness(.62) saturate(1.15); }
 html[data-theme="light"] body[data-condition="rain"] .precip-rain,
+html[data-theme="light"] body[data-condition="drizzle"] .precip-rain,
+html[data-theme="light"] body[data-condition="thunder"] .precip-rain { opacity: .9; }
 html[data-theme="light"] body[data-condition="snow"] .precip-snow { opacity: .35; }
 html[data-theme="light"] .stars { display: none; }
 
@@ -209,6 +204,7 @@ html[data-theme="light"] .topbar { background: linear-gradient(180deg, rgba(244,
 .location-trigger {
   display: flex; align-items: center; gap: 11px; padding: 8px 14px 8px 10px;
   border: 1px solid var(--border); border-radius: 14px; background: var(--glass);
+  color: var(--text);
   transition: border-color .2s var(--ease), background-color .2s var(--ease); max-width: 300px;
 }
 .location-trigger:hover { border-color: var(--border-strong); background: var(--glass-2); }

@@ -32,9 +32,10 @@
           : 'g-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
         try { localStorage.setItem('aether:guest:id', id); } catch (e) {}
       }
-      var theme = 'light';
-      try { theme = localStorage.getItem('aether:guest:theme:' + id) || 'light'; } catch (e) { theme = 'light'; }
-      theme = theme === 'dark' ? 'dark' : 'light';
+      // Theme is always derived from the visitor's local time on every load;
+      // manual picks last only for the current session and are never restored.
+      var hour = new Date().getHours();
+      var theme = (hour >= 6 && hour < 18) ? 'light' : 'dark';
       document.documentElement.setAttribute('data-theme', theme);
       var meta = document.querySelector('meta[name="theme-color"]');
       if (meta) meta.setAttribute('content', theme === 'light' ? '#eaf1fb' : '#070c17');
@@ -90,10 +91,6 @@
       </div>
 
       <div class="sidebar-spacer"></div>
-      <div class="side-locations">
-        <div class="nav-label">Saved locations</div>
-        <div id="sideLocations"><div class="side-city">Loading…</div></div>
-      </div>
       <div class="sidebar-foot">Live data · OpenWeatherMap &amp; NOAA</div>
     </aside>
 
